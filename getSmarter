@@ -1,0 +1,108 @@
+import discord
+import sqlite3
+import aiohttp
+import asyncio
+from discord.ext import commands, tasks
+from datetime import time
+
+# --- Configuration ---
+TOKEN = 'MTQ5NTgyODc3MDk1Mzc2MDkxMA.GwySx9.i8YhH6PNc2eSriJ6xO-ld1efetw0huSCCKPAYk'
+# The bot will send the word at this time every day (24-hour format)
+DAILY_TIME = time(hour=9, minute=0) 
+
+intents = discord.Intents.default()
+intents.message_content = True
+bot = commands.Bot(command_prefix='!', intents=intents)
+
+# --- Database Setup ---
+def init_db():
+    conn = sqlite3.connect('vocab.db')
+    c = conn.cursor()
+    # word: the string, used: 0 for no, 1 for yes
+    c.execute('''CREATE TABLE IF NOT EXISTS dictionary 
+                 (word TEXT PRIMARY KEY, used INTEGER DEFAULT 0)''')
+    conn.commit()
+    conn.close()
+
+def add_words_to_db(word_list):
+    conn = sqlite3.connect('vocab.db')
+    c = conn.cursor()
+    for word in word_list:
+        # Ignore if word already exists
+        c.execute('INSERT OR IGNORE INTO dictionary (word, used) VALUES (?, 0)', (word.strip(),))
+    conn.commit()
+    conn.close()
+
+# --- Helper Functions ---
+async def get_definition(word):
+    async with aiohttp.ClientSession() as session:
+        url = f"https://api.dictionaryapi.dev/api/v2/entries/en/{word}"
+        async with session.get(url) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                # Extracting the first definition found
+                return data[0]['meanings'][0]['definitions'][0]['definition']
+            return "Definition not found."
+
+async def send_daily_word(channel, record_history=True):
+    conn = sqlite3.connect('vocab.db')
+    c = conn.cursor()
+    
+    if record_history:
+        # Pick a word that hasn't been used
+        c.execute('SELECT word FROM dictionary WHERE used = 0 ORDER BY RANDOM() LIMIT 1')
+    else:
+        # Just pick any random word (for testing)
+        c.execute('SELECT word FROM dictionary ORDER BY RANDOM() LIMIT 1')
+        
+    result = c.fetchone()
+    
+    if result:
+        word = result[0]
+        definition = await get_definition(word)
+        
+        embed = discord.Embed(title=f"Today's Word: {word.capitalize()}", color=discord.Color.blue())
+        embed.add_field(name="Definition", value=definition)
+        await channel.send(embed=embed)
+        
+        if record_history:
+            c.execute('UPDATE dictionary SET used = 1 WHERE word = ?', (word,))
+            conn.commit()
+    else:
+        await channel.send("I've run out of words! Use `!smartupload` to add more.")
+    
+    conn.close()
+
+# --- Commands ---
+@bot.event
+async def on_ready():
+    print(f'Logged in as {bot.user.name}')
+    init_db()
+    if not daily_word_loop.is_running():
+        daily_word_loop.start()
+
+@bot.command()
+async def smartupload(ctx, *, words: str):
+    """Uploads words formatted as {Word1, Word2, Word3}"""
+    # Scrub the curly braces and split by comma
+    cleaned_input = words.replace('{', '').replace('}', '')
+    word_list = [w.strip() for w in cleaned_input.split(',') if w.strip()]
+    
+    add_words_to_db(word_list)
+    await ctx.send(f"✅ Successfully added {len(word_list)} words to the database.")
+
+@bot.command()
+async def smarttest(ctx):
+    """Sends a random word immediately without marking it as used."""
+    await send_daily_word(ctx.channel, record_history=False)
+
+# --- Scheduled Task ---
+@tasks.loop(time=DAILY_TIME)
+async def daily_word_loop():
+    # You'll need to specify which channel ID to send to
+    # Replace CHANNEL_ID with your actual channel ID
+    channel = bot.get_channel(1495833619812450345)
+    if channel:
+        await send_daily_word(channel, record_history=True)
+
+bot.run(TOKEN)
