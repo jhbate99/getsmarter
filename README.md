@@ -1,0 +1,2 @@
+# getsmarter
+Discord Bot storage
